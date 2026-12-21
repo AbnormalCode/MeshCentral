@@ -2044,18 +2044,20 @@ function handleServerCommand(data) {
                     if (options.uid == null) break;
                     if (((require('user-sessions').minUid != null) && (options.uid < require('user-sessions').minUid()))) break; // This command can only run as user.
                 }
-                var replydata = "", stdoutText = runCommandsTextDecoder(), stderrText = runCommandsTextDecoder();
+                var out = runCommandsOutput(data), stdoutText = runCommandsTextDecoder(), stderrText = runCommandsTextDecoder();
                 if (process.platform == 'win32') {
                     if (data.type == 1) {
                         // Windows command shell
                         mesh.cmdchild = require('child_process').execFile(process.env['windir'] + '\\system32\\cmd.exe', ['cmd'], options);
                         mesh.cmdchild.descriptorMetadata = 'UserCommandsShell';
-                        mesh.cmdchild.stdout.on('data', function (c) { var t = stdoutText(c); replydata += t; sendConsoleText(t); });
-                        mesh.cmdchild.stderr.on('data', function (c) { var t = stderrText(c); replydata += t; sendConsoleText(t); });
+                        mesh.cmdchild.stdout.on('data', function (c) { out.add(stdoutText(c)); });
+                        mesh.cmdchild.stderr.on('data', function (c) { out.add(stderrText(c)); });
                         mesh.cmdchild.stdin.write(data.cmds + '\r\nexit\r\n');
+                        out.startTimeout(function () { try { mesh.cmdchild.kill(); } catch (ex) { } });
                         mesh.cmdchild.on('exit', function () {
+                            out.stopTimeout();
                             if (data.reply) {
-                                mesh.SendCommand({ action: 'msg', type: 'runcommands', result: replydata, sessionid: data.sessionid, responseid: data.responseid });
+                                mesh.SendCommand({ action: 'msg', type: 'runcommands', result: out.result(), sessionid: data.sessionid, responseid: data.responseid });
                             } else {
                                 sendConsoleText("Run commands completed.");
                             }
@@ -2065,12 +2067,14 @@ function handleServerCommand(data) {
                         // Windows Powershell
                         mesh.cmdchild = require('child_process').execFile(process.env['windir'] + '\\System32\\WindowsPowerShell\\v1.0\\powershell.exe', ['powershell', '-noprofile', '-nologo', '-command', '-'], options);
                         mesh.cmdchild.descriptorMetadata = 'UserCommandsPowerShell';
-                        mesh.cmdchild.stdout.on('data', function (c) { var t = stdoutText(c); replydata += t; sendConsoleText(t); });
-                        mesh.cmdchild.stderr.on('data', function (c) { var t = stderrText(c); replydata += t; sendConsoleText(t); });
+                        mesh.cmdchild.stdout.on('data', function (c) { out.add(stdoutText(c)); });
+                        mesh.cmdchild.stderr.on('data', function (c) { out.add(stderrText(c)); });
                         mesh.cmdchild.stdin.write(data.cmds + '\r\nexit\r\n');
+                        out.startTimeout(function () { try { mesh.cmdchild.kill(); } catch (ex) { } });
                         mesh.cmdchild.on('exit', function () {
+                            out.stopTimeout();
                             if (data.reply) {
-                                mesh.SendCommand({ action: 'msg', type: 'runcommands', result: replydata, sessionid: data.sessionid, responseid: data.responseid });
+                                mesh.SendCommand({ action: 'msg', type: 'runcommands', result: out.result(), sessionid: data.sessionid, responseid: data.responseid });
                             } else {
                                 sendConsoleText("Run commands completed.");
                             }
@@ -2081,12 +2085,14 @@ function handleServerCommand(data) {
                     // Linux shell
                     mesh.cmdchild = require('child_process').execFile('/bin/sh', ['sh'], options);
                     mesh.cmdchild.descriptorMetadata = 'UserCommandsShell';
-                    mesh.cmdchild.stdout.on('data', function (c) { var t = stdoutText(c); replydata += t; sendConsoleText(t); });
-                    mesh.cmdchild.stderr.on('data', function (c) { var t = stderrText(c); replydata += t; sendConsoleText(t); });
+                    mesh.cmdchild.stdout.on('data', function (c) { out.add(stdoutText(c)); });
+                    mesh.cmdchild.stderr.on('data', function (c) { out.add(stderrText(c)); });
                     mesh.cmdchild.stdin.write(data.cmds.split('\r').join('') + '\nexit\n');
+                    out.startTimeout(function () { try { mesh.cmdchild.kill(); } catch (ex) { } });
                     mesh.cmdchild.on('exit', function () {
+                            out.stopTimeout();
                         if (data.reply) {
-                            mesh.SendCommand({ action: 'msg', type: 'runcommands', result: replydata, sessionid: data.sessionid, responseid: data.responseid });
+                            mesh.SendCommand({ action: 'msg', type: 'runcommands', result: out.result(), sessionid: data.sessionid, responseid: data.responseid });
                         } else {
                             sendConsoleText("Run commands completed.");
                         }
@@ -2494,6 +2500,12 @@ function getSystemInformation(func) {
 }
 
 // Get a formatted response for a given directory path
+// Limits for a folder listing. A folder with a huge number of entries, or entries that are slow to look at (for example
+// automounts of disks that are gone, which stall about 10 seconds each), used to be read in one go: every entry became a
+// JavaScript object and a single JSON message, while the agent could do nothing else. Now the listing stops at a number of
+// entries or after a time budget, and says so with "truncated" (and "total", the number of entries in the folder).
+var DIRECTORY_LIST_MAX_ENTRIES = 10000;
+var DIRECTORY_LIST_MAX_MILLISECONDS = 15000;
 function getDirectoryInfo(reqpath) {
     var response = { path: reqpath, dir: [] };
     if (((reqpath == undefined) || (reqpath == '')) && (process.platform == 'win32')) {
@@ -2514,12 +2526,15 @@ function getDirectoryInfo(reqpath) {
         try { results = fs.readdirSync(xpath); } catch (ex) { }
         try { if ((results != null) && (results.length == 0) && (fs.existsSync(reqpath) == false)) { results = null; } } catch (ex) { }
         if (results != null) {
+            var listStart = Date.now(), listCount = 0;
             for (var i = 0; i < results.length; ++i) {
+                if ((listCount >= DIRECTORY_LIST_MAX_ENTRIES) || ((Date.now() - listStart) > DIRECTORY_LIST_MAX_MILLISECONDS)) { response.truncated = true; response.total = results.length; break; }
                 if ((results[i] != '.') && (results[i] != '..')) {
                     var stat = null, p = obj.path.join(reqpath, results[i]);
                     //if (process.platform == "win32") { p = p.split('/').join('\\'); }
                     try { stat = fs.statSync(p); } catch (ex) { } // TODO: Get file size/date
                     if ((stat != null) && (stat != undefined)) {
+                        listCount++;
                         if (stat.isDirectory() == true) {
                             response.dir.push({ n: results[i], t: 2, d: stat.mtime });
                         } else {
@@ -2971,6 +2986,44 @@ function promise_init(res, rej) { this._res = res; this._rej = rej; }
 // Returns a function that turns a stream's reads into text without splitting a UTF-8 character between two reads. The agent's
 // Buffer.toString() makes a read that starts with byte 0x80-0x82 or 0xFF a Symbol, which throws when appended to the output and
 // loses that read. The rest of an incomplete character is kept as a copy, since the agent reuses a read's buffer after 'data'.
+// Limits for "run commands". A command can print any amount of output and may never exit, so only the tail of the output is
+// kept for the reply, live console output is capped, and the command is stopped after a time limit (the request may set a
+// shorter or longer one with "timeout", in seconds). Without this the agent keeps all the output in memory until the
+// command exits, and a command that never exits blocks every later run commands request ("already busy").
+var RUNCOMMANDS_MAX_OUTPUT = 1048576;   // Characters of output kept for the reply, and shown live on the console
+var RUNCOMMANDS_DEFAULT_TIMEOUT = 900;  // Seconds
+function runCommandsOutput(data) {
+    var ret = { text: '', dropped: 0, streamed: 0, timer: null };
+    ret.add = function (t) {
+        if ((t == null) || (t.length == 0)) { return; }
+        ret.text += t;
+        if (ret.text.length > (RUNCOMMANDS_MAX_OUTPUT * 2)) { // Trim in big steps, so we are not copying the string for every chunk
+            var cut = ret.text.length - RUNCOMMANDS_MAX_OUTPUT;
+            ret.dropped += cut; ret.text = ret.text.substring(cut);
+        }
+        if (!data.reply && (ret.streamed < RUNCOMMANDS_MAX_OUTPUT)) { // The requester gets the reply, only show live output when there is none
+            ret.streamed += t.length;
+            sendConsoleText(t);
+            if (ret.streamed >= RUNCOMMANDS_MAX_OUTPUT) { sendConsoleText('\r\n[Run commands: output limit reached, the rest is not shown]\r\n'); }
+        }
+    };
+    ret.result = function () {
+        var t = ret.text, d = ret.dropped;
+        if (t.length > RUNCOMMANDS_MAX_OUTPUT) { d += (t.length - RUNCOMMANDS_MAX_OUTPUT); t = t.substring(t.length - RUNCOMMANDS_MAX_OUTPUT); }
+        return ((d > 0) ? ('[... ' + d + ' characters of earlier output removed ...]\r\n') : '') + t;
+    };
+    ret.startTimeout = function (onTimeout) {
+        var secs = ((typeof data.timeout == 'number') && (data.timeout >= 1) && (data.timeout <= 86400)) ? data.timeout : RUNCOMMANDS_DEFAULT_TIMEOUT;
+        ret.timer = setTimeout(function () {
+            ret.timer = null;
+            var msg = '\r\n[Run commands: stopped after ' + secs + ' seconds]\r\n';
+            ret.text += msg; if (!data.reply) { sendConsoleText(msg); }
+            try { onTimeout(); } catch (ex) { }
+        }, secs * 1000);
+    };
+    ret.stopTimeout = function () { if (ret.timer != null) { clearTimeout(ret.timer); ret.timer = null; } };
+    return ret;
+}
 function runCommandsTextDecoder() {
     var tail = null;
     return function (c) {
@@ -3017,14 +3070,15 @@ module.exports = { start: start };";
 // Run commands on Windows as the user logged into the given session. win-userdispatch starts a child agent with the user's
 // own token and no window, the child runs the shell and streams the output back to us.
 function runCommandsAsWindowsUser(data, session) {
-    var replydata = '', done = false, timer = null, dispatcher = null, outputText = runCommandsTextDecoder();
+    var out = runCommandsOutput(data), done = false, timer = null, dispatcher = null, outputText = runCommandsTextDecoder();
     var finish = function (err) {
         if (done) return;
         done = true;
         if (timer != null) { clearTimeout(timer); timer = null; }
-        if (err) { replydata += err; if (!data.reply) { sendConsoleText(err); } }
+        out.stopTimeout();
+        if (err) { out.add(err); }
         if (data.reply) {
-            mesh.SendCommand({ action: 'msg', type: 'runcommands', result: replydata, sessionid: data.sessionid, responseid: data.responseid });
+            mesh.SendCommand({ action: 'msg', type: 'runcommands', result: out.result(), sessionid: data.sessionid, responseid: data.responseid });
         } else {
             sendConsoleText("Run commands completed.");
         }
@@ -3046,7 +3100,8 @@ function runCommandsAsWindowsUser(data, session) {
     dispatcher.on('connection', function (s) {
         if (timer != null) { clearTimeout(timer); timer = null; }
         dispatcher._runSocket = s;
-        s.on('data', function (c) { var t = outputText(c); replydata += t; if (!data.reply) { sendConsoleText(t); } });
+        out.startTimeout(function () { finish(); });
+        s.on('data', function (c) { out.add(outputText(c)); });
         s.on('end', function () { finish(); });
         s.on('close', function () { finish(); });
         s.on('error', function () { finish(); });
@@ -6434,8 +6489,9 @@ function processConsoleCommand(cmd, args, rights, sessionid) {
                 var xpath = '*';
                 if (args['_'].length > 0) { xpath = obj.path.join(args['_'][0], '*'); }
                 response = 'List of ' + xpath + '\r\n';
-                var results = fs.readdirSync(xpath);
+                var results = fs.readdirSync(xpath), lsStart = Date.now();
                 for (var i = 0; i < results.length; ++i) {
+                    if ((i >= DIRECTORY_LIST_MAX_ENTRIES) || ((Date.now() - lsStart) > DIRECTORY_LIST_MAX_MILLISECONDS)) { response += ("[Listing stopped after " + i + " of " + results.length + " entries]\r\n"); break; }
                     var stat = null, p = obj.path.join(args['_'][0], results[i]);
                     try { stat = fs.statSync(p); } catch (ex) { }
                     if ((stat == null) || (stat == undefined)) {
