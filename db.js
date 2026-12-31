@@ -276,7 +276,7 @@ module.exports.CreateDB = function (parent, func) {
 
                                                     // Notify user change
                                                     var targets = ['*', 'server-users', cusergroup._id];
-                                                    var event = { etype: 'ugrp', ugrpid: cusergroup._id, name: cusergroup.name, desc: cusergroup.desc, action: 'usergroupchange', links: cusergroup.links, msgid: 163, msgArgs: [node.name, cusergroup.name], msg: 'Removed device ' + node.name + ' from user group ' + cusergroup.name };
+                                                    var event = { etype: 'ugrp', ugrpid: cusergroup._id, name: cusergroup.name, desc: cusergroup.desc, action: 'usergroupchange', links: cusergroup.links, msgid: 163, msgArgs: [node.name, cusergroup.name], msg: 'Removed device ' + node.name + ' from user group ' + cusergroup.name, domain: cusergroup._id.split('/')[1] };
                                                     if (obj.changeStream) { event.noact = 1; } // If DB change stream is active, don't use this event to change the user. Another event will come.
                                                     parent.DispatchEvent(targets, obj, event);
                                                 }
@@ -1651,15 +1651,15 @@ module.exports.CreateDB = function (parent, func) {
                 var Promises = [];
                 for (var i in queries) { if (typeof queries[i] == 'string') { Promises.push(connection.promise().query(queries[i])); } else { Promises.push(connection.promise().query(queries[i][0], queries[i][1])); } }
                 Promise.all(Promises)
-                    .then(function (error, results, fields) { connection.release(); if (func) { try { func(error, results); } catch (ex) { console.log(ex); } } })
-                    .catch(function (error, results, fields) { connection.release(); if (func) { try { func(error); } catch (ex) { console.log(ex); } } });
+                    .then(function (results) { connection.release(); if (func) { try { func(null, results); } catch (ex) { console.log(ex); } } })
+                    .catch(function (error) { connection.release(); if (func) { try { func(error); } catch (ex) { console.log(ex); } } });
             });
         } else if (obj.databaseType == DB_POSTGRESQL) { // Postgres
             var Promises = [];
             for (var i in queries) { if (typeof queries[i] == 'string') { Promises.push(Datastore.query(queries[i])); } else { Promises.push(Datastore.query(queries[i][0], queries[i][1])); } }
             Promise.all(Promises)
-                .then(function (error, results, fields) { if (func) { try { func(error, results); } catch (ex) { console.log(ex); } } })
-                .catch(function (error, results, fields) { if (func) { try { func(error); } catch (ex) { console.log(ex); } } });
+                .then(function (results) { if (func) { try { func(null, results); } catch (ex) { console.log(ex); } } })
+                .catch(function (error) { if (func) { try { func(error); } catch (ex) { console.log(ex); } } });
         }
     }
 
@@ -4566,7 +4566,7 @@ module.exports.CreateDB = function (parent, func) {
 
     function dbMergeSqlArray(arr) {
         var x = '';
-        for (var i in arr) { if (x != '') { x += ','; } x += '\'' + arr[i] + '\''; }
+        for (var i in arr) { if (x != '') { x += ','; } x += '\'' + String(arr[i]).replace(/'/g, '\'\'') + '\''; }
         return x;
     }
 
