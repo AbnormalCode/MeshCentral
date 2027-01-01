@@ -242,6 +242,8 @@ function run(argv) {
             console.log('AmtInfoJson action get Intel AMT information about the computer and display it or send it to a server using HTTP. Example usage:\r\n\r\n  meshcmd amtinfojson --post https://example.com/capture');
             console.log('\r\nPossible arguments:\r\n');
             console.log('  --post [url]           Perform an HTTP POST of the data to the given URL.');
+            console.log('  --includecredentials   With --post, also send the Intel AMT local system account credentials.');
+            console.log('                         The server certificate is not checked, so they can be intercepted.');
         } else if ((action == 'amtversion') || (action == 'amtversions')) {
             console.log('AmtVersions will display all version information about Intel AMT on this computer. The command must be run on a computer with Intel AMT, must run as administrator and the Intel management driver must be installed. Example usage:\r\n\r\n  meshcmd amtversions');
             console.log('\r\nPossible arguments:\r\n');
@@ -661,7 +663,9 @@ function run(argv) {
         } catch (ex) { console.log("Unable to perform MEI operations, try running as " + ((process.platform == 'win32')?"administrator.":"root.")); exit(1); return; }
     } else if (settings.action == 'amtinfojson') {
         // Display Intel AMT version and activation state
-        getMeiState(15, function (state) { // Flags: 1 = Versions, 2 = OsAdmin, 4 = Hashes, 8 = Network
+        // The server certificate is not checked when posting, so leave out the OsAdmin credentials unless asked for.
+        var meiFlags = ((typeof args.post == 'string') && (args.includecredentials !== true)) ? 13 : 15;
+        getMeiState(meiFlags, function (state) { // Flags: 1 = Versions, 2 = OsAdmin, 4 = Hashes, 8 = Network
             if (typeof args.post == 'string') {
                 console.log("Attempting to send to " + args.post);
                 var http = require('http');
